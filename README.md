@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 🚗 Auto Valuation AI — Yapay Zeka Destekli İkinci El Araç Fiyat Analizi
 
-## Getting Started
+Türkiye ikinci el otomobil piyasasındaki güncel ilan verilerini gerçek zamanlı olarak tarayan, ayrıştıran ve üretken yapay zeka (LLM) ile istatistiksel piyasa değerlemesi sunan web uygulaması.
 
-First, run the development server:
+> **Canlı Demo:** [https://auto-valuation-ai.vercel.app]
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+---
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## 🎯 Projenin Amacı ve Çözülen Problem
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+İkinci el araç piyasasında fiyatlar; marka, model, motor hacmi, model yılı ve dönemsel piyasa dalgalanmalarına göre hızla değişmektedir. Tekil ilanlara bakarak gerçekçi bir piyasa aralığı belirlemek zaman alıcı ve yanıltıcı olabilir.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+**Auto Valuation AI**, kullanıcının seçtiği araç kriterlerine göre güncel ilan kaynaklarından veri toplayarak (RAG / Retrieval-Augmented Generation yaklaşımıyla) halüsinasyonsuz, doğrudan kaynak referanslı (`[S1]`, `[S2]` vb.) bir piyasa analizi raporu oluşturur.
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## ⚙️ Sistem Mimarisi ve Çalışma Akışı
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. **Veri Katmanı (Supabase / PostgreSQL):** Uygulama açılışında `arabalar` tablosundan marka, model ve motor kataloğu çekilerek dinamik filtreleme sunulur.
+2. **Gerçek Zamanlı Arama Katmanı (SerpAPI):** Kullanıcının seçtiği `Yıl + Marka + Model + Motor` kombinasyonu için Türkiye ilan platformları (`sahibinden.com`, `arabam.com`) üzerinde hedefli arama sorguları çalıştırılır ve mükerrer kayıtlar temizlenir.
+3. **Yapay Zeka Analiz Katmanı (Google Gemini API):** Toplanan arama sonuçları sıkı doğrulama kuralları içeren sistem talimatıyla modele iletilir. Model; yalnızca kanıtlı fiyat gözlemlerini kullanarak alt/üst fiyat aralığını, medyan değeri ve fiyatı etkileyen faktörleri Türkçe Markdown raporu olarak üretir.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+---
 
-## Deploy on Vercel
+## 🛠️ Kullanılan Teknolojiler
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+* **Frontend:** Next.js (App Router), React, TypeScript, Tailwind CSS
+* **Backend / API:** Next.js Route Handlers (`/api/analyze`), Otomatik Retry (503 Yoğunluk Koruması)
+* **Veritabanı:** Supabase (PostgreSQL)
+* **Dış Veri ve Arama:** SerpAPI (Google Search Engine)
+* **Yapay Zeka:** Google GenAI SDK (`gemini-3.5-flash-lite`)
+* **Deployment:** Vercel
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## 📂 Proje Dizin Yapısı
+
+```text
+├── src/
+│   ├── app/
+│   │   ├── api/analyze/route.ts   # SerpAPI arama & Gemini analiz uç noktası
+│   │   ├── globals.css            # Global stiller
+│   │   ├── layout.tsx             # Ana sayfa düzeni ve metadata
+│   │   └── page.tsx               # Kullanıcı arayüzü ve filtreleme mantığı
+│   └── lib/
+│       ├── supabase.ts            # Supabase istemcisi ve araç kataloğu sorguları
+│       └── types.ts               # TypeScript tip tanımlamaları
+├── public/                        # Statik varlıklar
+└── package.json
