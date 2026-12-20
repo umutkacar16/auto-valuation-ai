@@ -6,10 +6,19 @@ export const MIN_YEAR = 1980;
 export function parseInput(
   body: unknown
 ): { ok: true; data: CarQuery } | { ok: false; error: string } {
+  // Satır sonu, kontrol karakteri ve <>{}` içeren değerler reddedilir.
+  const field = (max: number) =>
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(max)
+      .regex(/^[^\u0000-\u001f\u007f<>{}`]+$/);
+
   const schema = z.object({
-    marka: z.string().trim().min(1).max(60),
-    model: z.string().trim().min(1).max(80),
-    motor: z.string().trim().min(1).max(80),
+    marka: field(60),
+    model: field(80),
+    motor: field(80),
     yil: z.coerce
       .number()
       .int()

@@ -3,6 +3,7 @@ import {
   ModelOutputSchema,
   buildValuation,
   extractPrices,
+  hasYear,
   type ModelOutput,
 } from "../src/lib/schema";
 import type { SearchResultItem } from "../src/lib/types";
@@ -120,5 +121,96 @@ describe("extractPrices (kenar durumlar)", () => {
   });
   it("çok uzun sayının ortasından fiyat çıkarmaz", () => {
     expect(extractPrices("12345678901 TL")).toEqual([]);
+  });
+});
+
+describe("yıl doğrulayıcısı", () => {
+  const g = (kaynak_id: string, fiyat_tl: number, not?: string) =>
+    ({ kaynak_id, fiyat_tl, ...(not ? { not } : {}) });
+  const liste: SearchResultItem = {
+    id: "S1",
+    title: "Fiat Egea 1.3 Multijet Fiyatları & Modelleri",
+    link: "https://www.sahibinden.com/liste",
+    snippet:
+      "SSÇELİK 2024 MODEL SERVİS BAKIMLI · 949.000 TL. İstanbul ; Emsalsiz ilk sahibinden. 1.245.000 TL. Ankara ; 2020 EGEA 1.3 MULTİJET 750.000 TL. Bursa",
+    date: "",
+    query: "q",
+  };
+
+  it("liste sayfasında yalnızca hedef yılın ilanını kabul eder", () => {
+    const v = buildValuation(
+      out([g("S1", 949_000), g("S1", 1_245_000), g("S1", 750_000)]),
+      [liste],
+      2020
+    );
+    expect(v.gozlemler.map((o) => o.fiyat_tl)).toEqual([750_000]);
+    expect(v.elenen.filter((e) => /model yılı/.test(e.neden))).toHaveLength(2);
+  });
+
+  it("farklı yıla ait tek ilanı eler", () => {
+    const tek = src("S1", "Satılık 2024 model, 1.050.000 TL", "2024 Hyundai i20");
+    const v = buildValuation(out([g("S1", 1_050_000)]), [tek], 2022);
+    expect(v.ornek_sayisi).toBe(0);
+  });
+
+  it("hedef yıl başlıkta geçen tek ilanı kabul eder", () => {
+    const tek = src("S1", "Satılık, 1.050.000 TL", "2022 Hyundai i20");
+    const v = buildValuation(out([g("S1", 1_050_000)]), [tek], 2022);
+    expect(v.ornek_sayisi).toBe(1);
+  });
+
+  it("fiyat içindeki rakamları yıl sanmaz", () => {
+    expect(hasYear("2.020.000 TL", 2020)).toBe(false);
+    expect(hasYear("2020 model", 2020)).toBe(true);
+  });
+
+  it("aynı fiyat ve açıklamalı ikinci kaynağı tekrar sayar", () => {
+    const a = src("S1", "2022 i20 Easy 620.000 TL");
+    const b = src("S2", "2022 i20 Easy 620.000 TL");
+    const v = buildValuation(
+      out([g("S1", 620_000, "2022 i20 Easy"), g("S2", 620_000, "2022 I20  easy")]),
+      [a, b],
+      2022
+    );
+    expect(v.ornek_sayisi).toBe(1);
+    expect(v.elenen[0].neden).toMatch(/tekrar/);
+  });
+});
+
+describe("model eşleşmesi ve aykırı değer", () => {
+  const mk = (id: string, title: string, snippet: string): SearchResultItem => ({
+    id, title, snippet, link: `https://www.sahibinden.com/${id}`, date: "", query: "q",
+  });
+  const g = (kaynak_id: string, fiyat_tl: number) => ({ kaynak_id, fiyat_tl });
+
+  it("Türkçe karakter farkını (Şahin/Sahin) aynı model sayar", () => {
+    const r = [mk("S1", "1998 Tofaş Sahin 1.6", "150.000 TL")];
+    const v = buildValuation(out([g("S1", 150_000)]), r, 1998, "Şahin");
+    expect(v.ornek_sayisi).toBe(1);
+  });
+  it("başka model adını eler", () => {
+    const r = [mk("S1", "2020 Fiat Linea", "600.000 TL")];
+    const v = buildValuation(out([g("S1", 600_000)]), r, 2020, "Egea");
+    expect(v.ornek_sayisi).toBe(0);
+    expect(v.elenen[0].neden).toMatch(/model adı/);
+  });
+  it("medyanın 3 katından büyük fiyatı aykırı değer sayar", () => {
+    const r = [
+      mk("S1", "2020 Egea", "700.000 TL"),
+      mk("S2", "2020 Egea", "720.000 TL"),
+      mk("S3", "2020 Egea", "760.000 TL"),
+      mk("S4", "2020 Egea", "9.500.000 TL"),
+    ];
+    const v = buildValuation(
+      out([g("S1", 700_000), g("S2", 720_000), g("S3", 760_000), g("S4", 9_500_000)]),
+      r, 2020, "Egea"
+    );
+    expect(v.ust).toBe(760_000);
+    expect(v.elenen[0].neden).toMatch(/aykırı/);
+  });
+  it("aykırı filtresi 3'ten az gözlemde devreye girmez", () => {
+    const r = [mk("S1", "2020 Egea", "700.000 TL"), mk("S2", "2020 Egea", "9.500.000 TL")];
+    const v = buildValuation(out([g("S1", 700_000), g("S2", 9_500_000)]), r, 2020, "Egea");
+    expect(v.ornek_sayisi).toBe(2);
   });
 });

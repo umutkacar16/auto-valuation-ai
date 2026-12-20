@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { priceRange } from "./stats";
+import { median, priceRange } from "./stats";
+import { normalizeText } from "./text";
 import type {
   Observation,
   RejectedObservation,
@@ -64,7 +65,15 @@ export function hasYear(text: string, yil: number): boolean {
   return new RegExp(`(^|\\D)${yil}(\\D|$)`).test(text);
 }
 
+export function mentionsModel(text: string, model: string): boolean {
+  const m = normalizeText(model);
+  return m.length === 0 || normalizeText(text).includes(m);
+}
+
 const normalizeNote = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
+
+/** Medyanın bu katından fazla sapan fiyatlar aykırı değer sayılır. */
+export const OUTLIER_FACTOR = 3;
 
 /**
  * Doğrulayıcılar:
@@ -72,13 +81,15 @@ const normalizeNote = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim()
  *  2. fiyat makul aralıkta mı
  *  3. fiyat, o kaynağın başlık/özet metninde gerçekten geçiyor mu
  *  4. (yil verilirse) hedef model yılı, fiyatla AYNI ilan parçasında geçmeli
- *  5. her kaynaktan en fazla bir gözlem
- *  6. aynı fiyat + aynı açıklama başka kaynaktan gelirse tekrar ilan sayılır
+ *  5. (model verilirse) model adı başlıkta veya aynı ilan parçasında geçmeli
+ *  6. her kaynaktan en fazla bir gözlem
+ *  7. aynı fiyat + aynı açıklama başka kaynaktan gelirse tekrar ilan sayılır
  */
 export function validateObservations(
   raw: ModelOutput["gozlemler"],
   results: SearchResultItem[],
-  yil?: number
+  yil?: number,
+  model?: string
 ): { kabul: Observation[]; elenen: RejectedObservation[] } {
   const byId = new Map(results.map((r) => [r.id, r]));
   const kabul: Observation[] = [];
@@ -93,35 +104,53 @@ export function validateObservations(
     const source = byId.get(g.kaynak_id);
     if (!source) {
       reject("kaynak_id arama sonuçlarında yok");
-    } else if (g.fiyat_tl < PRICE_MIN_TL || g.fiyat_tl > PRICE_MAX_TL) {
-      reject("fiyat makul aralığın dışında");
-    } else if (
-      !extractPrices(`${source.title} ${source.snippet}`).includes(g.fiyat_tl)
-    ) {
-      reject("fiyat kaynak metninde bulunamadı");
-    } else if (
-      yil !== undefined &&
-      !listingSegments(source).some(
-        (seg) => extractPrices(seg).includes(g.fiyat_tl) && hasYear(seg, yil)
-      )
-    ) {
-      reject(`${yil} model yılı fiyatla aynı ilan metninde doğrulanamadı`);
-    } else if (used.has(g.kaynak_id)) {
-      reject("aynı kaynaktan ikinci gözlem");
-    } else if (
-      g.not &&
-      seenListings.has(`${g.fiyat_tl}|${normalizeNote(g.not)}`)
-    ) {
-      reject("aynı fiyat ve açıklama: tekrar ilan olabilir");
-    } else {
-      used.add(g.kaynak_id);
-      if (g.not) seenListings.add(`${g.fiyat_tl}|${normalizeNote(g.not)}`);
-      kabul.push({
-        kaynak_id: g.kaynak_id,
-        fiyat_tl: g.fiyat_tl,
-        ...(g.not ? { not: g.not } : {}),
-      });
+      continue;
     }
+    if (g.fiyat_tl < PRICE_MIN_TL || g.fiyat_tl > PRICE_MAX_TL) {
+      reject("fiyat makul aralığın dışında");
+      continue;
+    }
+    const full = `${source.title} ${source.snippet}`;
+    if (!extractPrices(full).includes(g.fiyat_tl)) {
+      reject("fiyat kaynak metninde bulunamadı");
+      continue;
+    }
+
+    const priced = listingSegments(source).filter((seg) =>
+      extractPrices(seg).includes(g.fiyat_tl)
+    );
+    const candidates = priced.length > 0 ? priced : [full];
+
+    const yearOk =
+      yil === undefined ? candidates : candidates.filter((s) => hasYear(s, yil));
+    if (yearOk.length === 0) {
+      reject(`${yil} model yılı fiyatla aynı ilan metninde doğrulanamadı`);
+      continue;
+    }
+    if (
+      model !== undefined &&
+      !yearOk.some((seg) => mentionsModel(`${source.title} ${seg}`, model))
+    ) {
+      reject("model adı ilanla eşleşmedi (başka model olabilir)");
+      continue;
+    }
+    if (used.has(g.kaynak_id)) {
+      reject("aynı kaynaktan ikinci gözlem");
+      continue;
+    }
+    const listingKey = g.not ? `${g.fiyat_tl}|${normalizeNote(g.not)}` : null;
+    if (listingKey && seenListings.has(listingKey)) {
+      reject("aynı fiyat ve açıklama: tekrar ilan olabilir");
+      continue;
+    }
+
+    used.add(g.kaynak_id);
+    if (listingKey) seenListings.add(listingKey);
+    kabul.push({
+      kaynak_id: g.kaynak_id,
+      fiyat_tl: g.fiyat_tl,
+      ...(g.not ? { not: g.not } : {}),
+    });
   }
   return { kabul, elenen };
 }
@@ -129,13 +158,32 @@ export function validateObservations(
 export function buildValuation(
   output: ModelOutput,
   results: SearchResultItem[],
-  yil?: number
+  yil?: number,
+  model?: string
 ): Valuation {
-  const { kabul, elenen } = validateObservations(
-    output.gozlemler,
-    results,
-    yil
-  );
+  const validated = validateObservations(output.gozlemler, results, yil, model);
+  let kabul = validated.kabul;
+  const elenen = [...validated.elenen];
+
+  // Aykırı değer filtresi: yanlış çıkarılmış (peşinat, taksit) veya sahte uç
+  // fiyatlar medyandan çok uzaktır.
+  if (kabul.length >= MIN_OBSERVATIONS) {
+    const med = median(kabul.map((o) => o.fiyat_tl));
+    const kept: Observation[] = [];
+    for (const o of kabul) {
+      if (o.fiyat_tl > med * OUTLIER_FACTOR || o.fiyat_tl < med / OUTLIER_FACTOR) {
+        elenen.push({
+          kaynak_id: o.kaynak_id,
+          fiyat_tl: o.fiyat_tl,
+          neden: "medyandan aşırı sapma (aykırı değer)",
+        });
+      } else {
+        kept.push(o);
+      }
+    }
+    kabul = kept;
+  }
+
   const enough = kabul.length >= MIN_OBSERVATIONS;
   const range = enough ? priceRange(kabul.map((o) => o.fiyat_tl)) : null;
 

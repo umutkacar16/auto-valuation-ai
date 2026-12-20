@@ -33,7 +33,8 @@ export async function searchWeb(
       url.searchParams.set("google_domain", "google.com");
       url.searchParams.set("gl", "tr");
       url.searchParams.set("hl", "tr");
-      url.searchParams.set("no_cache", "true");
+      // no_cache gönderilmez: SerpAPI aynı sorguyu 1 saat önbellekten verir ve
+      // önbellekten gelen aramalar kotadan düşmez (bkz. README maliyet bölümü).
 
       const response = await fetch(url.toString(), {
         signal: AbortSignal.timeout(40000),

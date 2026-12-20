@@ -2,13 +2,9 @@ import { NextResponse } from "next/server";
 import { carExists } from "@/lib/supabase";
 import { searchWeb } from "@/lib/search";
 import { createSystemPrompt, createUserContent } from "@/lib/prompt";
-import { generateJson, isTransient503 } from "@/lib/llm";
-import {
-  ModelOutputSchema,
-  buildValuation,
-  modelOutputJsonSchema,
-} from "@/lib/schema";
-import { renderReport } from "@/lib/report";
+import { generateJson, isTransient, llmConfigFromEnv } from "@/lib/llm";
+import { ModelOutputSchema, modelOutputJsonSchema } from "@/lib/schema";
+import { finalize, sanitizeResults } from "@/lib/pipeline";
 import { parseInput } from "@/lib/validate";
 import { rateLimit } from "@/lib/rate-limit";
 import type { AnalyzeResponse } from "@/lib/types";
@@ -60,12 +56,11 @@ export async function POST(req: Request) {
     }
     const q = input.data;
 
-    const geminiApiKey = process.env.GEMINI_API_KEY;
+    const llm = llmConfigFromEnv();
     const serpApiKey = process.env.SERPAPI_KEY;
-    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
-    if (!geminiApiKey || !serpApiKey) {
-      console.error("Eksik ortam değişkeni: GEMINI_API_KEY / SERPAPI_KEY");
+    if (!llm || !serpApiKey) {
+      console.error("Eksik ortam değişkeni: LLM_API_KEY/GEMINI_API_KEY veya SERPAPI_KEY");
       return respond(500, { error: "Sunucu yapılandırması eksik." });
     }
 
@@ -74,12 +69,20 @@ export async function POST(req: Request) {
       return respond(400, { error: "Seçilen araç kataloğda bulunamadı." });
     }
 
-    const { queries, results, warnings } = await searchWeb(q, serpApiKey);
+    const found = await searchWeb(q, serpApiKey);
+    const { queries } = found;
+    const { kept: results, dropped } = sanitizeResults(found.results);
+    const warnings = [...found.warnings];
+    if (dropped.length > 0) {
+      warnings.push(
+        `Talimat benzeri içerik taşıyan ${dropped.length} arama sonucu analizden çıkarıldı.`
+      );
+    }
     if (results.length === 0) {
       return respond(200, { queries, results, warnings });
     }
 
-    const raw = await generateJson(geminiApiKey, geminiModel, {
+    const llmResult = await generateJson(llm, {
       systemPrompt: createSystemPrompt(q),
       userContent: createUserContent(results),
       jsonSchema: modelOutputJsonSchema,
@@ -87,7 +90,7 @@ export async function POST(req: Request) {
 
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(raw);
+      parsedJson = JSON.parse(llmResult.text);
     } catch {
       parsedJson = null;
     }
@@ -102,18 +105,31 @@ export async function POST(req: Request) {
       });
     }
 
-    const valuation = buildValuation(output.data, results, q.yil);
-    return respond(200, {
-      queries,
-      results,
-      warnings,
-      valuation,
-      answer: renderReport(q, valuation),
-    });
+    const { valuation, answer } = finalize(q, results, output.data);
+
+    // Çağrı logu: kişisel veri (IP, anahtar, istem metni) içermez.
+    console.info(
+      JSON.stringify({
+        olay: "analiz",
+        zaman: new Date().toISOString(),
+        arac: `${q.yil} ${q.marka} ${q.model} ${q.motor}`,
+        model: llm.model,
+        sonuc_sayisi: results.length,
+        filtrelenen: dropped.length,
+        onerilen_gozlem: output.data.gozlemler.length,
+        kabul: valuation.ornek_sayisi,
+        elenen: valuation.elenen.map((e) => e.neden),
+        veri_yetersiz: valuation.veri_yetersiz,
+        llm_deneme: llmResult.attempts,
+        token_girdi: llmResult.usage?.prompt_tokens ?? null,
+        token_cikti: llmResult.usage?.completion_tokens ?? null,
+      })
+    );
+    return respond(200, { queries, results, warnings, valuation, answer });
   } catch (err) {
     console.error("API /api/analyze hatası:", err);
     return respond(500, {
-      error: isTransient503(err)
+      error: isTransient(err)
         ? "Yapay zeka servisi şu an yoğun. Birkaç saniye sonra tekrar dene."
         : "Analiz sırasında beklenmeyen bir hata oluştu.",
     });
