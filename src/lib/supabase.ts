@@ -33,3 +33,23 @@ export async function getAllCars(): Promise<CarRow[]> {
     offset += size;
   }
 }
+
+/** Sunucu tarafı katalog doğrulaması: marka/model/motor tabloda var mı. */
+export async function carExists(
+  marka: string,
+  model: string,
+  motor: string
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("arabalar")
+    .select("marka")
+    .eq("marka", marka)
+    .eq("model", model)
+    .eq("motor", motor)
+    .limit(1);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  return (data ?? []).length > 0;
+}

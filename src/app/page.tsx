@@ -96,7 +96,6 @@ export default function HomePage() {
         results: [],
         warnings: [],
         answer: null,
-        systemPrompt: "",
         error:
           err instanceof Error ? err.message : "İstek sırasında hata oluştu.",
       });
