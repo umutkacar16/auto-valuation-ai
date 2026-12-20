@@ -51,20 +51,40 @@ export function extractPrices(text: string): number[] {
 }
 
 /**
+ * Arama sonucunu "ilan parçalarına" böler. sahibinden/arabam liste sayfalarının
+ * özeti birden çok ilanı ";" ile ayırır; tek ilan sayfasında başlık + özet
+ * tek parça sayılır.
+ */
+export function listingSegments(source: SearchResultItem): string[] {
+  if (source.snippet.includes(";")) return source.snippet.split(";");
+  return [`${source.title} ${source.snippet}`];
+}
+
+export function hasYear(text: string, yil: number): boolean {
+  return new RegExp(`(^|\\D)${yil}(\\D|$)`).test(text);
+}
+
+const normalizeNote = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
  * Doğrulayıcılar:
  *  1. kaynak_id gerçekten arama sonuçlarında var mı
  *  2. fiyat makul aralıkta mı
  *  3. fiyat, o kaynağın başlık/özet metninde gerçekten geçiyor mu
- *  4. her kaynaktan en fazla bir gözlem
+ *  4. (yil verilirse) hedef model yılı, fiyatla AYNI ilan parçasında geçmeli
+ *  5. her kaynaktan en fazla bir gözlem
+ *  6. aynı fiyat + aynı açıklama başka kaynaktan gelirse tekrar ilan sayılır
  */
 export function validateObservations(
   raw: ModelOutput["gozlemler"],
-  results: SearchResultItem[]
+  results: SearchResultItem[],
+  yil?: number
 ): { kabul: Observation[]; elenen: RejectedObservation[] } {
   const byId = new Map(results.map((r) => [r.id, r]));
   const kabul: Observation[] = [];
   const elenen: RejectedObservation[] = [];
   const used = new Set<string>();
+  const seenListings = new Set<string>();
 
   for (const g of raw) {
     const reject = (neden: string) =>
@@ -79,10 +99,23 @@ export function validateObservations(
       !extractPrices(`${source.title} ${source.snippet}`).includes(g.fiyat_tl)
     ) {
       reject("fiyat kaynak metninde bulunamadı");
+    } else if (
+      yil !== undefined &&
+      !listingSegments(source).some(
+        (seg) => extractPrices(seg).includes(g.fiyat_tl) && hasYear(seg, yil)
+      )
+    ) {
+      reject(`${yil} model yılı fiyatla aynı ilan metninde doğrulanamadı`);
     } else if (used.has(g.kaynak_id)) {
       reject("aynı kaynaktan ikinci gözlem");
+    } else if (
+      g.not &&
+      seenListings.has(`${g.fiyat_tl}|${normalizeNote(g.not)}`)
+    ) {
+      reject("aynı fiyat ve açıklama: tekrar ilan olabilir");
     } else {
       used.add(g.kaynak_id);
+      if (g.not) seenListings.add(`${g.fiyat_tl}|${normalizeNote(g.not)}`);
       kabul.push({
         kaynak_id: g.kaynak_id,
         fiyat_tl: g.fiyat_tl,
@@ -95,9 +128,14 @@ export function validateObservations(
 
 export function buildValuation(
   output: ModelOutput,
-  results: SearchResultItem[]
+  results: SearchResultItem[],
+  yil?: number
 ): Valuation {
-  const { kabul, elenen } = validateObservations(output.gozlemler, results);
+  const { kabul, elenen } = validateObservations(
+    output.gozlemler,
+    results,
+    yil
+  );
   const enough = kabul.length >= MIN_OBSERVATIONS;
   const range = enough ? priceRange(kabul.map((o) => o.fiyat_tl)) : null;
 

@@ -102,7 +102,7 @@ export async function POST(req: Request) {
       });
     }
 
-    const valuation = buildValuation(output.data, results);
+    const valuation = buildValuation(output.data, results, q.yil);
     return respond(200, {
       queries,
       results,
